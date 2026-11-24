@@ -546,10 +546,7 @@ input:disabled, select:disabled, textarea:disabled { color: var(--text-muted); b
 .mic-button:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); color: var(--accent-text); border-color: var(--accent); }
 .mic-button:disabled { opacity: 0.55; cursor: not-allowed; }
 .mic-button-recording { background: color-mix(in srgb, var(--danger) 12%, var(--surface)); border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); color: var(--danger-solid); animation: mic-pulse 1.2s ease-in-out infinite; }
-.mic-button-unsupported { opacity: 0.55; cursor: not-allowed; }
-.mic-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger-solid); display: inline-block; margin-inline-end: 6px; animation: mic-pulse 1.2s ease-in-out infinite; }
 @keyframes mic-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.55; transform: scale(1.15); } }
-.mic-error { margin: var(--space-1) 0 0 var(--space-6); color: var(--danger); font-size: var(--font-small); line-height: 1.4; }
 
 .live-transcription { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-4); border-radius: var(--radius-medium); border: 1px dashed var(--border); font-size: var(--font-small); color: var(--text-secondary); background: color-mix(in srgb, var(--accent) 7%, var(--surface)); margin-bottom: var(--space-3); }
 .live-transcription-label { font-weight: 800; letter-spacing: 0.6px; text-transform: uppercase; font-size: 10px; color: var(--accent-text); }
@@ -578,3 +575,44 @@ html[data-theme='dark'] .speaker-button { color: var(--text-muted); background: 
 html[data-theme='dark'] .speaker-button-speaking { background: color-mix(in srgb, var(--danger-solid) 25%, var(--surface)); border-color: var(--danger-solid); color: var(--danger); }
 html[data-theme='dark'] .live-transcription { background: color-mix(in srgb, var(--accent) 20%, var(--surface)); border-color: var(--border); color: var(--text-secondary); }
 
+/* -------------------------------------------------------------- Microphone */
+.mic-button-group { display: flex; align-items: center; gap: var(--space-2); }
+.mic-hint { font-size: var(--font-small); color: var(--text-muted); white-space: nowrap; }
+
+.mic-visualizer { display: flex; align-items: flex-end; gap: 3px; height: 24px; min-width: 60px; }
+.mic-bar { width: 6px; border-radius: 3px; background: var(--border); transition: height 60ms ease, background-color 60ms ease; }
+.mic-button-recording .mic-bar { background: var(--danger-solid); }
+.mic-button-recording { position: relative; overflow: hidden; }
+.mic-button-recording::after {
+  content: "";
+  position: absolute; inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(circle at 50% 40%, rgba(255,255,255,0.35), transparent 70%);
+  opacity: 0; transition: opacity 300ms ease;
+}
+.mic-button-recording:active::after { opacity: 1; }
+
+.mic-button-complete { color: var(--success); border-color: color-mix(in srgb, var(--success) 40%, var(--border)); }
+.mic-button-complete:hover:not(:disabled) { background: color-mix(in srgb, var(--success) 10%, var(--surface)); color: var(--success); border-color: var(--success); }
+
+.mic-error-block { margin-top: var(--space-1); margin-left: var(--space-6); display: flex; flex-direction: column; gap: var(--space-1); }
+.mic-error-line { display: flex; align-items: center; gap: var(--space-2); }
+.mic-error-text { color: var(--danger); font-size: var(--font-small); line-height: 1.4; min-width: 0; flex: 1; }
+.mic-error-hint { font-size: 11px; color: var(--text-muted); line-height: 1.4; margin-top: var(--space-1); }
+.mic-error-detail { font-size: 10px; color: var(--text-muted); line-height: 1.4; margin-top: var(--space-1); font-family: monospace; word-break: break-word; opacity: 0.75; }
+.mic-retry { font-size: 12px; padding: 2px var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-small); background: transparent; color: var(--accent-text); cursor: pointer; }
+.mic-retry:hover { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+.mic-retry:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.live-transcription-listening { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-4); border-radius: var(--radius-medium); border: 1px dashed var(--border); font-size: var(--font-small); color: var(--text-secondary); background: color-mix(in srgb, var(--accent) 7%, var(--surface)); margin-bottom: var(--space-3); }
+.live-transcription-listening .live-transcription-label { font-weight: 800; letter-spacing: 0.6px; text-transform: uppercase; font-size: 10px; color: var(--accent-text); }
+.live-transcription-listening .live-transcription-hint { flex: 1; font-size: var(--font-small); color: var(--text-muted); }
+.live-transcription-complete { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-4); border-radius: var(--radius-medium); border: 1px solid color-mix(in srgb, var(--success) 40%, var(--border)); font-size: var(--font-small); color: var(--text-secondary); background: color-mix(in srgb, var(--success) 10%, var(--surface)); margin-bottom: var(--space-3); }
+.live-transcription-complete .live-transcription-label { font-weight: 800; letter-spacing: 0.6px; text-transform: uppercase; font-size: 10px; color: var(--success); }
+.live-transcription-complete .live-transcription-text { flex: 1; font-size: var(--font-small); color: var(--text-primary); }
+
+html[data-theme='dark'] .mic-visualizer .mic-bar { background: var(--border); }
+html[data-theme='dark'] .mic-button-recording .mic-bar { background: var(--danger); }
+html[data-theme='dark'] .mic-error-text { color: var(--danger); }
+html[data-theme='dark'] .live-transcription-listening { background: color-mix(in srgb, var(--accent) 20%, var(--surface)); border-color: var(--border); }
+html[data-theme='dark'] .live-transcription-complete { background: color-mix(in srgb, var(--success) 20%, var(--surface)); border-color: var(--border); }

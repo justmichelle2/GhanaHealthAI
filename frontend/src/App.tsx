@@ -968,7 +968,7 @@ function App() {
                 <div className="voice-transcription" role="status" aria-live="polite">
                   <LiveTranscription />
                 </div>
-                <form className="chat-composer" role="voice-input" onSubmit={(event) => void sendChatMessage(event)}>
+                <form className="chat-composer" onSubmit={(event) => void sendChatMessage(event)}>
                   {!profile.ai_provider_consent_given_at && <label className="consent-control ai-consent-control" style={{ gridColumn: '1 / -1' }}><input ref={aiConsentRef} type="checkbox" checked={aiConsentChecked} disabled={busy || sendingRequest} onChange={(event) => { const checked = event.target.checked; setAiConsentChecked(checked); if (checked) void updateAiProviderConsent(true) }} /><span>{t('consentToSendToAI')}</span></label>}
                   {profile.ai_provider_consent_given_at && <p className="ai-consent-saved" style={{ gridColumn: '1 / -1' }}>{t('dahlConsentSaved')}</p>}
                   <textarea ref={composerRef} rows={2} value={messageDraft} onChange={(event) => setMessageDraft(event.target.value)} onFocus={() => { if (!storeConsent && !consentFocusGuard.current) openConsentModal(composerRef.current) }} maxLength={4000} minLength={1} required aria-label={t('messagePlaceholder')} placeholder={t('messagePlaceholder')} />

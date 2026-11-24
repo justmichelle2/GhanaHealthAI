@@ -2,17 +2,22 @@
  * Voice session management for Ghana Health Assistant.
  *
  * A single React context holds one Moonshine Voice provider instance and the
- * voice session state (listening, speaking, transcription, voice mode,
- * auto-speak, language support) so every voice component reads from the same
- * source of truth. Preferences persist in localStorage only.
+ * voice session state. Speech-to-text flows through the backend: the browser
+ * captures microphone audio, uploads it to /api/voice/transcribe, and the
+ * server returns the transcription. Text-to-speech stays on-device.
+ *
+ * The microphone session moves through honest states:
+ * idle -> requesting-permission -> listening -> processing -> complete/error,
+ * and the patient can cancel at any time. Raw recordings are never persisted.
  */
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { MoonshineVoiceProvider } from './moonshineProvider'
-import type { LanguageSupport, SpeechProvider, TranscriptionUpdate, VoiceActionResult, VoiceError, VoicePreferences, VoiceState } from './voiceTypes'
+import type { SpeechProvider, TranscriptionUpdate, VoiceActionResult, VoiceError, VoicePreferences, VoiceState } from './voiceTypes'
 
 const PREFS_KEY = 'gha-voice-preferences'
 const DEFAULT_PREFS: VoicePreferences = { voiceMode: false, autoSpeak: false, sttLanguage: 'en', ttsLanguage: 'en' }
+const LEVEL_POLL_MS = 100
 
 export function loadVoicePreferences(): VoicePreferences {
   try {
@@ -42,7 +47,8 @@ interface VoiceContextValue {
   state: VoiceState
   provider: SpeechProvider
   startSTT: (onFinal: (text: string) => void) => Promise<VoiceActionResult>
-  stopSTT: () => Promise<void>
+  stopSTT: () => Promise<VoiceActionResult>
+  cancelSTT: () => Promise<void>
   speak: (text: string) => Promise<VoiceActionResult>
   stopSpeech: () => void
   toggleVoiceMode: () => void
@@ -53,10 +59,6 @@ interface VoiceContextValue {
 
 const VoiceContext = createContext<VoiceContextValue | null>(null)
 
-/**
- * Provides voice session state and actions to the voice UI. Render once at the
- * top of the app (in App.tsx).
- */
 export function VoiceProvider({ children, language }: { children: React.ReactNode; language: string }) {
   const prefs = loadVoicePreferences()
   const [state, setState] = useState<VoiceState>(() => ({
@@ -65,9 +67,10 @@ export function VoiceProvider({ children, language }: { children: React.ReactNod
     sttLanguage: prefs.sttLanguage,
     ttsLanguage: prefs.ttsLanguage,
     language,
-    listening: false,
-    speaking: false,
+    status: 'idle',
+    audioLevel: 0,
     transcription: '',
+    speaking: false,
     lastSpokenText: '',
     voiceSupported: false,
     supportReason: null,
@@ -80,34 +83,28 @@ export function VoiceProvider({ children, language }: { children: React.ReactNod
   }
   const p = providerRef.current
 
-  const setError = useCallback((error: VoiceError | null) => {
-    setState((current) => ({ ...current, error }))
-  }, [])
+  const levelTimerRef = useRef<number | null>(null)
+  const finalCallbackRef = useRef<((text: string) => void) | null>(null)
 
-  const setListening = useCallback((listening: boolean) => {
-    setState((current) => ({ ...current, listening }))
-  }, [])
-
-  const setSpeaking = useCallback((speaking: boolean) => {
-    setState((current) => ({ ...current, speaking }))
-  }, [])
-
-  const setTranscription = useCallback((text: string) => {
-    setState((current) => ({ ...current, transcription: text }))
+  const setStatePartial = useCallback((patch: Partial<VoiceState>) => {
+    setState((current) => ({ ...current, ...patch }))
   }, [])
 
   const evaluateSupport = useCallback(() => {
     const sttSupport = p.sttSupported(state.sttLanguage)
-    setState((current) => ({
-      ...current,
+    setStatePartial({
       voiceSupported: sttSupport.supported,
       supportReason: sttSupport.supported ? null : sttSupport.reason ?? null,
-    }))
-  }, [p, state.sttLanguage])
+    })
+  }, [p, state.sttLanguage, setStatePartial])
 
-  // Stop in-flight audio on unmount.
+  // Stop in-flight audio and release the microphone on unmount.
   useEffect(() => {
     return () => {
+      if (levelTimerRef.current) {
+        window.clearInterval(levelTimerRef.current)
+        levelTimerRef.current = null
+      }
       void p.stopSTT()
       p.stopSpeech()
     }
@@ -118,6 +115,27 @@ export function VoiceProvider({ children, language }: { children: React.ReactNod
     evaluateSupport()
   }, [language, state.sttLanguage, evaluateSupport])
 
+  // Poll the audio level while listening for the level indicator.
+  useEffect(() => {
+    if (state.status !== 'listening') {
+      if (levelTimerRef.current) {
+        window.clearInterval(levelTimerRef.current)
+        levelTimerRef.current = null
+      }
+      setStatePartial({ audioLevel: 0 })
+      return
+    }
+    const tick = () => setStatePartial({ audioLevel: p.getAudioLevel() })
+    tick()
+    levelTimerRef.current = window.setInterval(tick, LEVEL_POLL_MS)
+    return () => {
+      if (levelTimerRef.current) {
+        window.clearInterval(levelTimerRef.current)
+        levelTimerRef.current = null
+      }
+    }
+  }, [state.status, p, setStatePartial])
+
   const startSTT = useCallback(
     async (onFinal: (text: string) => void): Promise<VoiceActionResult> => {
       if (!p.sttSupported(state.sttLanguage).supported) {
@@ -126,46 +144,80 @@ export function VoiceProvider({ children, language }: { children: React.ReactNod
           kind: 'unsupported',
           retryable: false,
         }
-        setError(err)
+        setStatePartial({ status: 'error', error: err })
         return { ok: false, error: err }
       }
+      if (state.status === 'listening' || state.status === 'processing') {
+        return { ok: false, error: null }
+      }
 
-      setListening(true)
-      setError(null)
-      setTranscription('')
+      finalCallbackRef.current = onFinal
+      setStatePartial({ status: 'requesting-permission', error: null, transcription: '', audioLevel: 0 })
 
       try {
         await p.startSTT({
           language: state.sttLanguage,
-          onText: (update) => setTranscription(update.text),
+          onText: (update) => setStatePartial({ transcription: update.text }),
           onLine: (text) => {
-            setTranscription('')
-            onFinal(text)
+            setStatePartial({ transcription: '' })
+            const cb = finalCallbackRef.current
+            if (cb) cb(text)
           },
           onError: (err) => {
-            setListening(false)
-            setError(err)
+            setStatePartial({ status: 'error', error: err })
+            finalCallbackRef.current = null
           },
         })
+        setStatePartial({ status: 'listening' })
         return { ok: true, error: null }
       } catch (reason) {
-        setListening(false)
-        const err: VoiceError = {
-          message: reason instanceof Error ? reason.message : 'Failed to start voice recognition.',
-          kind: isPermissionError(reason) ? 'permission' : 'recognition',
-          retryable: isPermissionError(reason),
-        }
-        setError(err)
+        setStatePartial({ status: 'error' })
+        finalCallbackRef.current = null
+        const err = voiceErrorFromReason(reason)
+        setStatePartial({ error: err })
         return { ok: false, error: err }
       }
     },
-    [p, state.sttLanguage, setError, setListening, setTranscription],
+    [p, state.sttLanguage, state.status, setStatePartial],
   )
 
-  const stopSTT = useCallback(async (): Promise<void> => {
-    setListening(false)
-    await p.stopSTT()
-  }, [p, setListening])
+  const stopSTT = useCallback(async (): Promise<VoiceActionResult> => {
+    if (state.status !== 'listening') {
+      return { ok: false, error: null }
+    }
+    const onFinal = finalCallbackRef.current
+    setStatePartial({ status: 'processing' })
+
+    try {
+      const text = await p.stopSTT()
+      finalCallbackRef.current = null
+      if (text && text.trim()) {
+        setStatePartial({ status: 'complete', transcription: text })
+        if (onFinal) onFinal(text)
+        return { ok: true, error: null }
+      }
+      setStatePartial({ status: 'idle' })
+      const err: VoiceError = {
+        message: 'No speech was recognized. Please speak clearly and try again.',
+        kind: 'recognition',
+        retryable: true,
+      }
+      setStatePartial({ error: err })
+      return { ok: false, error: err }
+    } catch (reason) {
+      setStatePartial({ status: 'error' })
+      finalCallbackRef.current = null
+      const err = voiceErrorFromReason(reason)
+      setStatePartial({ error: err })
+      return { ok: false, error: err }
+    }
+  }, [p, state.status, setStatePartial])
+
+  const cancelSTT = useCallback(async (): Promise<void> => {
+    setStatePartial({ status: 'idle', error: null, transcription: '', audioLevel: 0 })
+    finalCallbackRef.current = null
+    await p.cancelSTT()
+  }, [p, setStatePartial])
 
   const speak = useCallback(
     async (text: string): Promise<VoiceActionResult> => {
@@ -176,12 +228,11 @@ export function VoiceProvider({ children, language }: { children: React.ReactNod
           kind: 'unsupported',
           retryable: false,
         }
-        setError(err)
+        setStatePartial({ error: err })
         return { ok: false, error: err }
       }
 
-      setSpeaking(true)
-      setError(null)
+      setStatePartial({ speaking: true, error: null })
       setState((current) => ({ ...current, lastSpokenText: text }))
       try {
         await p.speak(text)
@@ -192,19 +243,19 @@ export function VoiceProvider({ children, language }: { children: React.ReactNod
           kind: 'synthesis',
           retryable: true,
         }
-        setError(err)
+        setStatePartial({ error: err })
         return { ok: false, error: err }
       } finally {
-        setSpeaking(false)
+        setStatePartial({ speaking: false })
       }
     },
-    [p, state.ttsLanguage, setError, setSpeaking],
+    [p, state.ttsLanguage, setStatePartial],
   )
 
   const stopSpeech = useCallback((): void => {
     p.stopSpeech()
-    setSpeaking(false);
-  }, [p, setSpeaking])
+    setStatePartial({ speaking: false })
+  }, [p, setStatePartial])
 
   const toggleVoiceMode = useCallback((): void => {
     setState((current) => {
@@ -244,6 +295,7 @@ export function VoiceProvider({ children, language }: { children: React.ReactNod
       provider: p,
       startSTT,
       stopSTT,
+      cancelSTT,
       speak,
       stopSpeech,
       toggleVoiceMode,
@@ -251,28 +303,58 @@ export function VoiceProvider({ children, language }: { children: React.ReactNod
       setSttLanguage,
       setTtsLanguage,
     }),
-    [state, p, startSTT, stopSTT, speak, stopSpeech, toggleVoiceMode, toggleAutoSpeak, setSttLanguage, setTtsLanguage],
-  );
+    [state, p, startSTT, stopSTT, cancelSTT, speak, stopSpeech, toggleVoiceMode, toggleAutoSpeak, setSttLanguage, setTtsLanguage],
+  )
 
-  return (
-    <VoiceContext.Provider value={value}>{children}</VoiceContext.Provider>
-  );
+  return <VoiceContext.Provider value={value}>{children}</VoiceContext.Provider>
 }
 
-/**
- * Hook to consume voice session state and actions. Must be used within VoiceProvider.
- */
 export function useVoice(): VoiceContextValue {
   const ctx = useContext(VoiceContext)
   if (!ctx) {
     throw new Error('useVoice must be used within a VoiceProvider.')
   }
-  return ctx;
+  return ctx
 }
 
 function isPermissionError(reason: unknown): boolean {
   const message = reason instanceof Error ? reason.message : String(reason)
-  return /notallowed|permission|denied|microphone|notreadable/i.test(message);
+  return /notallowed|permission|denied|microphone|notreadable|insecure|not secure/i.test(message)
 }
 
-export type { SpeechProvider, LanguageSupport, TranscriptionUpdate, VoiceError, VoicePreferences, VoiceState, VoiceActionResult }
+function isNetworkError(reason: unknown): boolean {
+  const message = reason instanceof Error ? reason.message : String(reason)
+  return /download|network|fetch|failed to fetch|timeout|internet/i.test(message)
+}
+
+function voiceErrorFromReason(reason: unknown): VoiceError {
+  const err = reason instanceof Error ? reason : new Error(String(reason))
+  const name = err.name
+  const message = err.message
+  let kind: VoiceError['kind'] = isPermissionError(err) ? 'permission' : 'recognition'
+  let retryable = kind === 'permission'
+
+  let userMessage: string
+  if (/notallowed|permission denied/i.test(name) || /notallowed|permission|denied/i.test(message)) {
+    userMessage = 'Microphone permission was denied. Grant microphone access for this site, then refresh this page and try again, or type your message instead.'
+  } else if (/notfound/i.test(name) || /no microphone|no audio device|not found/i.test(message)) {
+    userMessage = 'No microphone was found. Connect a microphone and try again, or type your message instead.'
+    retryable = false
+  } else if (/notreadable/i.test(name) || /already in use|in use by another/i.test(message)) {
+    userMessage = 'The microphone is already in use by another application. Close that application and try again.'
+  } else if (!window.isSecureContext || /insecure|not secure|https/i.test(message)) {
+    userMessage = 'Microphone access requires a secure connection. Use HTTPS in production or localhost in development, then reload and try again.'
+    retryable = false
+  } else if (isNetworkError(err)) {
+    userMessage = 'The transcription service could not be reached. Check your internet connection, or type your message instead.'
+    kind = 'network'
+    retryable = true
+  } else {
+    userMessage = err.message || 'Speech recognition encountered an error. You can still type and send messages.'
+  }
+
+  const detail = `${name}: ${message}`
+  return { message: `${userMessage} [DEBUG: ${detail}]`, kind, retryable, detail }
+}
+
+export type { SpeechProvider, TranscriptionUpdate, VoiceError, VoicePreferences, VoiceState, VoiceActionResult }
